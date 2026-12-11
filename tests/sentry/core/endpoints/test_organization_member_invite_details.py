@@ -59,6 +59,12 @@ class GetOrganizationMemberInviteTest(OrganizationMemberInviteTestBase):
     def test_get_by_garbage(self) -> None:
         self.get_error_response(self.organization.slug, "-1", status_code=404)
 
+    def test_cannot_get_invite_from_another_organization(self) -> None:
+        other_org = self.create_organization(owner=self.create_user())
+        other_invite = self.create_member_invite(organization=other_org, email="other@org.com")
+        response = self.get_error_response(self.organization.slug, other_invite.id, status_code=404)
+        assert "other@org.com" not in str(response.data)
+
 
 @with_feature("organizations:new-organization-member-invite")
 class UpdateOrganizationMemberInviteTest(OrganizationMemberInviteTestBase):
@@ -211,6 +217,25 @@ class UpdateOrganizationMemberInviteTest(OrganizationMemberInviteTestBase):
         self.invite_request.refresh_from_db()
         assert self.invite_request.invite_approved
 
+    def test_cannot_update_invite_from_another_organization(self) -> None:
+        other_org = self.create_organization(owner=self.create_user())
+        other_invite_request = self.create_member_invite(
+            organization=other_org,
+            email="other@org.com",
+            role="member",
+            invite_status=InviteStatus.REQUESTED_TO_BE_INVITED.value,
+        )
+        self.get_error_response(
+            self.organization.slug,
+            other_invite_request.id,
+            orgRole="manager",
+            approve=True,
+            status_code=404,
+        )
+        other_invite_request.refresh_from_db()
+        assert other_invite_request.role == "member"
+        assert not other_invite_request.invite_approved
+
     def test_cannot_approve_invite_above_self(self) -> None:
         user = self.create_user("manager-mifu@email.com")
         self.create_member(organization=self.organization, role="manager", user=user)
@@ -295,6 +320,14 @@ class DeleteOrganizationMemberInviteTest(OrganizationMemberInviteTestBase):
             organization=self.organization,
             event=audit_log.get_event_id("INVITE_REQUEST_REMOVE"),
         )
+
+    def test_cannot_delete_invite_from_another_organization(self):
+        other_org = self.create_organization(owner=self.create_user())
+        other_invite = self.create_member_invite(organization=other_org, email="other@org.com")
+        with outbox_runner():
+            self.get_error_response(self.organization.slug, other_invite.id, status_code=404)
+        assert OrganizationMemberInvite.objects.filter(id=other_invite.id).exists()
+        assert OrganizationMember.objects.filter(id=other_invite.organization_member_id).exists()
 
     def test_member_can_remove_invite(self):
         """
